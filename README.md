@@ -100,7 +100,7 @@ You're ready! Start issuing commands via your MCP client.
 
 ## 🎯 Tool Filtering (Reduce Context Usage)
 
-**Problem:** By default, this MCP server exposes all 19 tools, consuming ~13,000 tokens before any conversation begins. If you only need a few tools, this wastes valuable context window space.
+**Problem:** By default, this MCP server exposes all 24 tools, consuming ~15,000 tokens before any conversation begins. If you only need a few tools, this wastes valuable context window space.
 
 **Solution:** Use tool filtering to enable only the tools you actually use.
 
@@ -154,6 +154,7 @@ When filtering, use these exact tool names (comma-separated, no spaces):
 - `list_sheets` - Navigate tabs
 
 **All Available Tools:**
+- `add_all_borders`
 - `add_columns`
 - `add_rows`
 - `batch_update`
@@ -162,6 +163,7 @@ When filtering, use these exact tool names (comma-separated, no spaces):
 - `create_sheet`
 - `create_spreadsheet`
 - `find_in_spreadsheet`
+- `format_cells`
 - `get_multiple_sheet_data`
 - `get_multiple_spreadsheet_summary`
 - `get_sheet_data`
@@ -169,8 +171,11 @@ When filtering, use these exact tool names (comma-separated, no spaces):
 - `list_folders`
 - `list_sheets`
 - `list_spreadsheets`
+- `merge_cells`
 - `rename_sheet`
 - `search_spreadsheets`
+- `set_borders`
+- `set_dimensions`
 - `share_spreadsheet`
 - `update_cells`
 
@@ -257,6 +262,49 @@ _Refer to the [ID Reference Guide](#-id-reference-guide) for more information ab
     *   `sheet` (string): Current sheet/tab name (e.g., "Sheet1").
     *   `new_name` (string): New sheet/tab name (e.g., "Transactions").
     *   _Returns:_ Result of the operation ([`batchUpdate` response](https://developers.google.com/workspace/sheets/api/reference/rest/v4/spreadsheets/batchUpdate#response-body)).
+*   **`format_cells`**: Formats cells with text styling and cell formatting.
+    *   `spreadsheet_id` (string): The spreadsheet ID (from its URL).
+    *   `sheet` (string): Name of the sheet/tab (e.g., "Sheet1").
+    *   `range` (string): Cell range in A1 notation (e.g., 'A1:C10').
+    *   `bold` (optional boolean): Make text bold.
+    *   `italic` (optional boolean): Make text italic.
+    *   `underline` (optional boolean): Underline text.
+    *   `strikethrough` (optional boolean): Strikethrough text.
+    *   `font_size` (optional integer): Font size in points.
+    *   `font_family` (optional string): Font family name (e.g., 'Arial').
+    *   `text_color` (optional string): Text color as hex (e.g., '#FF0000') or named color.
+    *   `background_color` (optional string): Background color as hex or named color.
+    *   `horizontal_alignment` (optional string): 'LEFT', 'CENTER', or 'RIGHT'.
+    *   `vertical_alignment` (optional string): 'TOP', 'MIDDLE', or 'BOTTOM'.
+    *   `wrap_strategy` (optional string): 'OVERFLOW', 'CLIP', or 'WRAP'.
+    *   _Returns:_ Result of the formatting operation.
+*   **`set_dimensions`**: Sets the size (width/height) of rows or columns.
+    *   `spreadsheet_id` (string): The spreadsheet ID (from its URL).
+    *   `sheet` (string): Name of the sheet/tab (e.g., "Sheet1").
+    *   `dimension` (string): 'ROWS' for row height or 'COLUMNS' for column width.
+    *   `start_index` (integer): 0-based start index of the dimension to resize.
+    *   `end_index` (integer): 0-based end index (exclusive) of the dimension to resize.
+    *   `size` (integer): Size in pixels.
+    *   _Returns:_ Result of the operation.
+*   **`merge_cells`**: Merges or unmerges cells in a range.
+    *   `spreadsheet_id` (string): The spreadsheet ID (from its URL).
+    *   `sheet` (string): Name of the sheet/tab (e.g., "Sheet1").
+    *   `range` (string): Cell range in A1 notation (e.g., 'A1:C3').
+    *   `merge_type` (optional string, default 'MERGE_ALL'): 'MERGE_ALL', 'MERGE_COLUMNS', 'MERGE_ROWS', or 'UNMERGE'.
+    *   _Returns:_ Result of the merge operation.
+*   **`set_borders`**: Sets borders on cells with full control over each side.
+    *   `spreadsheet_id` (string): The spreadsheet ID (from its URL).
+    *   `sheet` (string): Name of the sheet/tab (e.g., "Sheet1").
+    *   `range` (string): Cell range in A1 notation (e.g., 'A1:C10').
+    *   `top`, `bottom`, `left`, `right`, `inner_horizontal`, `inner_vertical` (optional objects): Border config with `style` ('SOLID', 'SOLID_MEDIUM', 'SOLID_THICK', 'DASHED', 'DOTTED', 'DOUBLE') and `color` (hex or named).
+    *   _Returns:_ Result of the border operation.
+*   **`add_all_borders`**: Adds uniform borders to all sides of cells (convenience function).
+    *   `spreadsheet_id` (string): The spreadsheet ID (from its URL).
+    *   `sheet` (string): Name of the sheet/tab (e.g., "Sheet1").
+    *   `range` (string): Cell range in A1 notation (e.g., 'A1:C10').
+    *   `style` (optional string, default 'SOLID'): Border style.
+    *   `color` (optional string, default '#000000'): Border color as hex or named color.
+    *   _Returns:_ Result of the border operation.
 
 **MCP Resources:**
 

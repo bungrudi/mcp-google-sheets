@@ -1221,6 +1221,156 @@ def _column_index_to_letter(index: int) -> str:
     return result
 
 
+def _column_letter_to_index(letter: str) -> int:
+    """Convert A1 notation column letter to 0-based index ('A'=0, 'Z'=25, 'AA'=26, etc.)"""
+    result = 0
+    for char in letter.upper():
+        result = result * 26 + (ord(char) - ord('A') + 1)
+    return result - 1
+
+
+def _get_sheet_id(sheets_service, spreadsheet_id: str, sheet: str) -> Optional[int]:
+    """
+    Get the numeric sheet ID from a sheet name.
+
+    Args:
+        sheets_service: Google Sheets API service object
+        spreadsheet_id: The spreadsheet ID
+        sheet: The sheet name
+
+    Returns:
+        The numeric sheet ID, or None if not found
+    """
+    spreadsheet = sheets_service.spreadsheets().get(spreadsheetId=spreadsheet_id).execute()
+    for s in spreadsheet['sheets']:
+        if s['properties']['title'] == sheet:
+            return s['properties']['sheetId']
+    return None
+
+
+def _parse_a1_range(range_str: str) -> Dict[str, int]:
+    """
+    Parse A1 notation into a GridRange-compatible dictionary.
+
+    Args:
+        range_str: A1 notation range (e.g., "A1:C10", "B:D", "2:5", "A1")
+
+    Returns:
+        Dictionary with keys: startRowIndex, endRowIndex, startColumnIndex, endColumnIndex
+        All indices are 0-based and endIndex is exclusive (as required by Sheets API)
+
+    Raises:
+        ValueError: If the range string is invalid
+    """
+    import re
+
+    # Pattern to match A1 notation: optional column letters + optional row number
+    cell_pattern = re.compile(r'^([A-Za-z]*)(\d*)$')
+
+    # Split on colon for range
+    parts = range_str.split(':')
+
+    if len(parts) == 1:
+        # Single cell like "A1"
+        match = cell_pattern.match(parts[0])
+        if not match:
+            raise ValueError(f"Invalid cell reference: {parts[0]}")
+
+        col_str, row_str = match.groups()
+
+        result = {}
+        if col_str:
+            col_idx = _column_letter_to_index(col_str)
+            result['startColumnIndex'] = col_idx
+            result['endColumnIndex'] = col_idx + 1
+        if row_str:
+            row_idx = int(row_str) - 1  # Convert to 0-based
+            result['startRowIndex'] = row_idx
+            result['endRowIndex'] = row_idx + 1
+
+        return result
+
+    elif len(parts) == 2:
+        # Range like "A1:C10" or "A:C" or "1:10"
+        start_match = cell_pattern.match(parts[0])
+        end_match = cell_pattern.match(parts[1])
+
+        if not start_match or not end_match:
+            raise ValueError(f"Invalid range: {range_str}")
+
+        start_col, start_row = start_match.groups()
+        end_col, end_row = end_match.groups()
+
+        result = {}
+
+        if start_col:
+            result['startColumnIndex'] = _column_letter_to_index(start_col)
+        if end_col:
+            result['endColumnIndex'] = _column_letter_to_index(end_col) + 1
+        if start_row:
+            result['startRowIndex'] = int(start_row) - 1
+        if end_row:
+            result['endRowIndex'] = int(end_row)  # Already exclusive since we want row N included
+
+        return result
+
+    else:
+        raise ValueError(f"Invalid range format: {range_str}")
+
+
+# Named colors mapping
+_NAMED_COLORS = {
+    'black': '#000000',
+    'white': '#FFFFFF',
+    'red': '#FF0000',
+    'green': '#00FF00',
+    'blue': '#0000FF',
+    'yellow': '#FFFF00',
+    'cyan': '#00FFFF',
+    'magenta': '#FF00FF',
+    'gray': '#808080',
+    'grey': '#808080',
+    'orange': '#FFA500',
+    'purple': '#800080',
+    'pink': '#FFC0CB',
+    'brown': '#A52A2A',
+}
+
+
+def _parse_color(color: str) -> Dict[str, float]:
+    """
+    Parse a color string into Google Sheets API Color format.
+
+    Args:
+        color: Hex color string (e.g., "#FF0000", "FF0000") or
+               named color ("red", "blue", "green", "yellow", "white", "black")
+
+    Returns:
+        Dictionary with red, green, blue keys (0.0-1.0 float values)
+
+    Raises:
+        ValueError: If the color string is invalid
+    """
+    # Check for named color first
+    if color.lower() in _NAMED_COLORS:
+        color = _NAMED_COLORS[color.lower()]
+
+    # Remove # prefix if present
+    hex_color = color.lstrip('#')
+
+    # Validate hex format
+    if len(hex_color) != 6:
+        raise ValueError(f"Invalid color format: {color}. Use hex format like '#FF0000' or named colors.")
+
+    try:
+        r = int(hex_color[0:2], 16) / 255.0
+        g = int(hex_color[2:4], 16) / 255.0
+        b = int(hex_color[4:6], 16) / 255.0
+        return {'red': r, 'green': g, 'blue': b}
+    except ValueError:
+        raise ValueError(f"Invalid hex color: {color}")
+
+
 @tool(
     annotations=ToolAnnotations(
         title="Find Cells",
@@ -1386,6 +1536,506 @@ def batch_update(spreadsheet_id: str,
         body=request_body
     ).execute()
     
+    return result
+
+
+@tool(
+    annotations=ToolAnnotations(
+        title="Format Cells",
+        destructiveHint=True,
+    ),
+)
+def format_cells(
+    spreadsheet_id: str,
+    sheet: str,
+    range: str,
+    bold: Optional[bool] = None,
+    italic: Optional[bool] = None,
+    underline: Optional[bool] = None,
+    strikethrough: Optional[bool] = None,
+    font_size: Optional[int] = None,
+    font_family: Optional[str] = None,
+    text_color: Optional[str] = None,
+    background_color: Optional[str] = None,
+    horizontal_alignment: Optional[str] = None,
+    vertical_alignment: Optional[str] = None,
+    wrap_strategy: Optional[str] = None,
+    ctx: Context = None
+) -> Dict[str, Any]:
+    """
+    Format cells in a Google Spreadsheet with text styling and cell formatting.
+
+    Args:
+        spreadsheet_id: The ID of the spreadsheet (found in the URL)
+        sheet: The name of the sheet
+        range: Cell range in A1 notation (e.g., 'A1:C10')
+        bold: Make text bold
+        italic: Make text italic
+        underline: Underline text
+        strikethrough: Strikethrough text
+        font_size: Font size in points
+        font_family: Font family name (e.g., 'Arial', 'Times New Roman')
+        text_color: Text color as hex string (e.g., '#FF0000') or named color
+        background_color: Cell background color as hex string or named color
+        horizontal_alignment: Text alignment ('LEFT', 'CENTER', 'RIGHT')
+        vertical_alignment: Vertical alignment ('TOP', 'MIDDLE', 'BOTTOM')
+        wrap_strategy: Text wrap strategy ('OVERFLOW', 'CLIP', 'WRAP')
+
+    Returns:
+        Result of the formatting operation
+    """
+    sheets_service = ctx.request_context.lifespan_context.sheets_service
+
+    # Get sheet ID
+    sheet_id = _get_sheet_id(sheets_service, spreadsheet_id, sheet)
+    if sheet_id is None:
+        return {"error": f"Sheet '{sheet}' not found"}
+
+    # Parse the range
+    try:
+        grid_range = _parse_a1_range(range)
+    except ValueError as e:
+        return {"error": str(e)}
+
+    grid_range['sheetId'] = sheet_id
+
+    # Build the cell format
+    cell_format = {}
+    fields = []
+
+    # Text format options
+    text_format = {}
+    text_format_fields = []
+
+    if bold is not None:
+        text_format['bold'] = bold
+        text_format_fields.append('bold')
+    if italic is not None:
+        text_format['italic'] = italic
+        text_format_fields.append('italic')
+    if underline is not None:
+        text_format['underline'] = underline
+        text_format_fields.append('underline')
+    if strikethrough is not None:
+        text_format['strikethrough'] = strikethrough
+        text_format_fields.append('strikethrough')
+    if font_size is not None:
+        text_format['fontSize'] = font_size
+        text_format_fields.append('fontSize')
+    if font_family is not None:
+        text_format['fontFamily'] = font_family
+        text_format_fields.append('fontFamily')
+    if text_color is not None:
+        try:
+            text_format['foregroundColor'] = _parse_color(text_color)
+            text_format_fields.append('foregroundColor')
+        except ValueError as e:
+            return {"error": str(e)}
+
+    if text_format:
+        cell_format['textFormat'] = text_format
+        fields.extend([f'userEnteredFormat.textFormat.{f}' for f in text_format_fields])
+
+    # Background color
+    if background_color is not None:
+        try:
+            cell_format['backgroundColor'] = _parse_color(background_color)
+            fields.append('userEnteredFormat.backgroundColor')
+        except ValueError as e:
+            return {"error": str(e)}
+
+    # Alignment options
+    if horizontal_alignment is not None:
+        valid_h = ['LEFT', 'CENTER', 'RIGHT']
+        if horizontal_alignment.upper() not in valid_h:
+            return {"error": f"Invalid horizontal_alignment. Must be one of: {valid_h}"}
+        cell_format['horizontalAlignment'] = horizontal_alignment.upper()
+        fields.append('userEnteredFormat.horizontalAlignment')
+
+    if vertical_alignment is not None:
+        valid_v = ['TOP', 'MIDDLE', 'BOTTOM']
+        if vertical_alignment.upper() not in valid_v:
+            return {"error": f"Invalid vertical_alignment. Must be one of: {valid_v}"}
+        cell_format['verticalAlignment'] = vertical_alignment.upper()
+        fields.append('userEnteredFormat.verticalAlignment')
+
+    if wrap_strategy is not None:
+        valid_w = ['OVERFLOW', 'CLIP', 'WRAP']
+        if wrap_strategy.upper() not in valid_w:
+            return {"error": f"Invalid wrap_strategy. Must be one of: {valid_w}"}
+        cell_format['wrapStrategy'] = wrap_strategy.upper()
+        fields.append('userEnteredFormat.wrapStrategy')
+
+    if not fields:
+        return {"error": "No formatting options specified"}
+
+    # Build the request
+    request_body = {
+        "requests": [
+            {
+                "repeatCell": {
+                    "range": grid_range,
+                    "cell": {
+                        "userEnteredFormat": cell_format
+                    },
+                    "fields": ','.join(fields)
+                }
+            }
+        ]
+    }
+
+    result = sheets_service.spreadsheets().batchUpdate(
+        spreadsheetId=spreadsheet_id,
+        body=request_body
+    ).execute()
+
+    return result
+
+
+@tool(
+    annotations=ToolAnnotations(
+        title="Set Dimensions",
+        destructiveHint=True,
+    ),
+)
+def set_dimensions(
+    spreadsheet_id: str,
+    sheet: str,
+    dimension: str,
+    start_index: int,
+    end_index: int,
+    size: int,
+    ctx: Context = None
+) -> Dict[str, Any]:
+    """
+    Set the size (width/height) of rows or columns.
+
+    Args:
+        spreadsheet_id: The ID of the spreadsheet (found in the URL)
+        sheet: The name of the sheet
+        dimension: 'ROWS' for row height or 'COLUMNS' for column width
+        start_index: 0-based start index of the dimension to resize
+        end_index: 0-based end index (exclusive) of the dimension to resize
+        size: Size in pixels (width for columns, height for rows)
+
+    Returns:
+        Result of the operation
+    """
+    sheets_service = ctx.request_context.lifespan_context.sheets_service
+
+    # Validate dimension
+    dimension = dimension.upper()
+    if dimension not in ['ROWS', 'COLUMNS']:
+        return {"error": "dimension must be 'ROWS' or 'COLUMNS'"}
+
+    # Get sheet ID
+    sheet_id = _get_sheet_id(sheets_service, spreadsheet_id, sheet)
+    if sheet_id is None:
+        return {"error": f"Sheet '{sheet}' not found"}
+
+    # Build the request
+    request_body = {
+        "requests": [
+            {
+                "updateDimensionProperties": {
+                    "range": {
+                        "sheetId": sheet_id,
+                        "dimension": dimension,
+                        "startIndex": start_index,
+                        "endIndex": end_index
+                    },
+                    "properties": {
+                        "pixelSize": size
+                    },
+                    "fields": "pixelSize"
+                }
+            }
+        ]
+    }
+
+    result = sheets_service.spreadsheets().batchUpdate(
+        spreadsheetId=spreadsheet_id,
+        body=request_body
+    ).execute()
+
+    return result
+
+
+@tool(
+    annotations=ToolAnnotations(
+        title="Merge Cells",
+        destructiveHint=True,
+    ),
+)
+def merge_cells(
+    spreadsheet_id: str,
+    sheet: str,
+    range: str,
+    merge_type: str = "MERGE_ALL",
+    ctx: Context = None
+) -> Dict[str, Any]:
+    """
+    Merge or unmerge cells in a Google Spreadsheet.
+
+    Args:
+        spreadsheet_id: The ID of the spreadsheet (found in the URL)
+        sheet: The name of the sheet
+        range: Cell range in A1 notation (e.g., 'A1:C3')
+        merge_type: Type of merge operation:
+            - 'MERGE_ALL': Merge all cells into one
+            - 'MERGE_COLUMNS': Merge cells in each column separately
+            - 'MERGE_ROWS': Merge cells in each row separately
+            - 'UNMERGE': Unmerge any merged cells in the range
+
+    Returns:
+        Result of the merge operation
+    """
+    sheets_service = ctx.request_context.lifespan_context.sheets_service
+
+    # Validate merge_type
+    merge_type = merge_type.upper()
+    valid_types = ['MERGE_ALL', 'MERGE_COLUMNS', 'MERGE_ROWS', 'UNMERGE']
+    if merge_type not in valid_types:
+        return {"error": f"Invalid merge_type. Must be one of: {valid_types}"}
+
+    # Get sheet ID
+    sheet_id = _get_sheet_id(sheets_service, spreadsheet_id, sheet)
+    if sheet_id is None:
+        return {"error": f"Sheet '{sheet}' not found"}
+
+    # Parse the range
+    try:
+        grid_range = _parse_a1_range(range)
+    except ValueError as e:
+        return {"error": str(e)}
+
+    grid_range['sheetId'] = sheet_id
+
+    # Build the request based on merge type
+    if merge_type == 'UNMERGE':
+        request = {
+            "unmergeCells": {
+                "range": grid_range
+            }
+        }
+    else:
+        request = {
+            "mergeCells": {
+                "range": grid_range,
+                "mergeType": merge_type
+            }
+        }
+
+    request_body = {
+        "requests": [request]
+    }
+
+    result = sheets_service.spreadsheets().batchUpdate(
+        spreadsheetId=spreadsheet_id,
+        body=request_body
+    ).execute()
+
+    return result
+
+
+@tool(
+    annotations=ToolAnnotations(
+        title="Set Borders",
+        destructiveHint=True,
+    ),
+)
+def set_borders(
+    spreadsheet_id: str,
+    sheet: str,
+    range: str,
+    top: Optional[Dict[str, Any]] = None,
+    bottom: Optional[Dict[str, Any]] = None,
+    left: Optional[Dict[str, Any]] = None,
+    right: Optional[Dict[str, Any]] = None,
+    inner_horizontal: Optional[Dict[str, Any]] = None,
+    inner_vertical: Optional[Dict[str, Any]] = None,
+    ctx: Context = None
+) -> Dict[str, Any]:
+    """
+    Set borders on cells in a Google Spreadsheet.
+
+    Each border parameter accepts a dictionary with:
+    - style: 'NONE', 'SOLID', 'SOLID_MEDIUM', 'SOLID_THICK', 'DASHED', 'DOTTED', 'DOUBLE'
+    - color: Hex color string (e.g., '#000000') or named color
+
+    Example: {"style": "SOLID", "color": "#000000"}
+
+    Args:
+        spreadsheet_id: The ID of the spreadsheet (found in the URL)
+        sheet: The name of the sheet
+        range: Cell range in A1 notation (e.g., 'A1:C10')
+        top: Top border configuration
+        bottom: Bottom border configuration
+        left: Left border configuration
+        right: Right border configuration
+        inner_horizontal: Inner horizontal borders (between rows)
+        inner_vertical: Inner vertical borders (between columns)
+
+    Returns:
+        Result of the border operation
+    """
+    sheets_service = ctx.request_context.lifespan_context.sheets_service
+
+    valid_styles = ['NONE', 'SOLID', 'SOLID_MEDIUM', 'SOLID_THICK', 'DASHED', 'DOTTED', 'DOUBLE']
+
+    def parse_border(border_config: Dict[str, Any]) -> Dict[str, Any]:
+        """Parse border configuration into Sheets API format."""
+        if not border_config:
+            return None
+
+        result = {}
+        style = border_config.get('style', 'SOLID').upper()
+        if style not in valid_styles:
+            raise ValueError(f"Invalid border style. Must be one of: {valid_styles}")
+        result['style'] = style
+
+        color = border_config.get('color', '#000000')
+        result['color'] = _parse_color(color)
+
+        return result
+
+    # Get sheet ID
+    sheet_id = _get_sheet_id(sheets_service, spreadsheet_id, sheet)
+    if sheet_id is None:
+        return {"error": f"Sheet '{sheet}' not found"}
+
+    # Parse the range
+    try:
+        grid_range = _parse_a1_range(range)
+    except ValueError as e:
+        return {"error": str(e)}
+
+    grid_range['sheetId'] = sheet_id
+
+    # Build the updateBorders request
+    update_borders = {
+        "range": grid_range
+    }
+
+    try:
+        if top is not None:
+            update_borders['top'] = parse_border(top)
+        if bottom is not None:
+            update_borders['bottom'] = parse_border(bottom)
+        if left is not None:
+            update_borders['left'] = parse_border(left)
+        if right is not None:
+            update_borders['right'] = parse_border(right)
+        if inner_horizontal is not None:
+            update_borders['innerHorizontal'] = parse_border(inner_horizontal)
+        if inner_vertical is not None:
+            update_borders['innerVertical'] = parse_border(inner_vertical)
+    except ValueError as e:
+        return {"error": str(e)}
+
+    # Check if any borders were specified
+    border_keys = ['top', 'bottom', 'left', 'right', 'innerHorizontal', 'innerVertical']
+    if not any(key in update_borders for key in border_keys):
+        return {"error": "No border options specified"}
+
+    request_body = {
+        "requests": [
+            {
+                "updateBorders": update_borders
+            }
+        ]
+    }
+
+    result = sheets_service.spreadsheets().batchUpdate(
+        spreadsheetId=spreadsheet_id,
+        body=request_body
+    ).execute()
+
+    return result
+
+
+@tool(
+    annotations=ToolAnnotations(
+        title="Add All Borders",
+        destructiveHint=True,
+    ),
+)
+def add_all_borders(
+    spreadsheet_id: str,
+    sheet: str,
+    range: str,
+    style: str = "SOLID",
+    color: str = "#000000",
+    ctx: Context = None
+) -> Dict[str, Any]:
+    """
+    Add borders to all sides of cells in a range (convenience function).
+
+    Args:
+        spreadsheet_id: The ID of the spreadsheet (found in the URL)
+        sheet: The name of the sheet
+        range: Cell range in A1 notation (e.g., 'A1:C10')
+        style: Border style ('SOLID', 'SOLID_MEDIUM', 'SOLID_THICK', 'DASHED', 'DOTTED', 'DOUBLE')
+        color: Border color as hex string (e.g., '#000000') or named color
+
+    Returns:
+        Result of the border operation
+    """
+    sheets_service = ctx.request_context.lifespan_context.sheets_service
+
+    valid_styles = ['NONE', 'SOLID', 'SOLID_MEDIUM', 'SOLID_THICK', 'DASHED', 'DOTTED', 'DOUBLE']
+
+    style = style.upper()
+    if style not in valid_styles:
+        return {"error": f"Invalid border style. Must be one of: {valid_styles}"}
+
+    # Get sheet ID
+    sheet_id = _get_sheet_id(sheets_service, spreadsheet_id, sheet)
+    if sheet_id is None:
+        return {"error": f"Sheet '{sheet}' not found"}
+
+    # Parse the range
+    try:
+        grid_range = _parse_a1_range(range)
+    except ValueError as e:
+        return {"error": str(e)}
+
+    grid_range['sheetId'] = sheet_id
+
+    # Parse color
+    try:
+        parsed_color = _parse_color(color)
+    except ValueError as e:
+        return {"error": str(e)}
+
+    # Build border specification
+    border_spec = {
+        'style': style,
+        'color': parsed_color
+    }
+
+    # Build the request with all borders
+    request_body = {
+        "requests": [
+            {
+                "updateBorders": {
+                    "range": grid_range,
+                    "top": border_spec,
+                    "bottom": border_spec,
+                    "left": border_spec,
+                    "right": border_spec,
+                    "innerHorizontal": border_spec,
+                    "innerVertical": border_spec
+                }
+            }
+        ]
+    }
+
+    result = sheets_service.spreadsheets().batchUpdate(
+        spreadsheetId=spreadsheet_id,
+        body=request_body
+    ).execute()
+
     return result
 
 
